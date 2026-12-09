@@ -337,6 +337,12 @@ class Backtesting:
 
         self.progress.set_new_value(1)
         self._load_bt_data_detail()
+        if self.trading_mode == TradingMode.FUTURES:
+            data = {pair: candles for pair, candles in data.items() if pair in self.futures_data}
+            if not data:
+                raise OperationalException(
+                    "No pairs with complete price, funding and mark data to backtest."
+                )
         self.price_pair_prec = {}
 
         for pair in self.pairlists.whitelist:
@@ -398,6 +404,13 @@ class Backtesting:
             for pair in self.pairlists.whitelist:
                 if uses_leverage_tiers and pair not in self.exchange._leverage_tiers:
                     unavailable_pairs.append(pair)
+                    continue
+
+                if pair not in funding_rates_dict or pair not in mark_rates_dict:
+                    logger.debug(
+                        f"Skipping {pair}: no futures data in timerange "
+                        "(pair may have been listed after the backtest start date)"
+                    )
                     continue
 
                 self.futures_data[pair] = self.exchange.combine_funding_and_mark(

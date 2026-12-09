@@ -5,6 +5,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, PropertyMock
 
 import numpy as np
@@ -19,7 +20,7 @@ from freqtrade.data.btanalysis import BT_DATA_COLUMNS, evaluate_result_multi
 from freqtrade.data.converter import clean_ohlcv_dataframe, ohlcv_fill_up_missing_data
 from freqtrade.data.dataprovider import DataProvider
 from freqtrade.data.history import get_timerange
-from freqtrade.enums import CandleType, ExitType, RunMode
+from freqtrade.enums import CandleType, ExitType, RunMode, TradingMode
 from freqtrade.exceptions import DependencyException, OperationalException
 from freqtrade.exchange import timeframe_to_next_date, timeframe_to_prev_date
 from freqtrade.exchange.exchange_utils import DECIMAL_PLACES, TICK_SIZE
@@ -44,6 +45,52 @@ ORDER_TYPES = [
     {"entry": "limit", "exit": "limit", "stoploss": "limit", "stoploss_on_exchange": False},
     {"entry": "limit", "exit": "limit", "stoploss": "limit", "stoploss_on_exchange": True},
 ]
+
+
+@pytest.mark.parametrize("missing_candle_type", [CandleType.FUNDING_RATE, CandleType.MARK])
+def test_load_bt_data_skips_pair_missing_futures_candles(mocker, missing_candle_type) -> None:
+    available_pair = "BTC/USDC:USDC"
+    missing_pair = "PUMP/USDC:USDC"
+    candles = pd.DataFrame({"date": [pd.Timestamp("2026-12-01", tz="UTC")]})
+    backtesting = Backtesting.__new__(Backtesting)
+    backtesting.config = {
+        "datadir": Path(),
+        "dataformat_ohlcv": "feather",
+        "candle_type_def": CandleType.FUTURES,
+    }
+    backtesting.pairlists = SimpleNamespace(whitelist=[available_pair, missing_pair])
+    backtesting.timeframe = "1h"
+    backtesting.timeframe_detail = None
+    backtesting.timerange = TimeRange()
+    backtesting.required_startup = 0
+    backtesting.progress = MagicMock()
+    backtesting.trading_mode = TradingMode.FUTURES
+    backtesting.available_pairs = []
+    backtesting.futures_data = {}
+    backtesting.exchange = MagicMock()
+    backtesting.exchange.get_option.side_effect = {
+        "funding_fee_timeframe": "1h",
+        "mark_ohlcv_timeframe": "1h",
+        "mark_ohlcv_price": "mark",
+        "uses_leverage_tiers": False,
+    }.get
+    backtesting.exchange.combine_funding_and_mark.return_value = candles
+
+    def load_data(*, candle_type, **kwargs):
+        data = {available_pair: candles}
+        if candle_type != missing_candle_type:
+            data[missing_pair] = candles
+        return data
+
+    mocker.patch.object(history, "load_data", side_effect=load_data)
+    mocker.patch("freqtrade.optimize.backtesting.get_tick_size_over_time")
+
+    data, _ = backtesting.load_bt_data()
+
+    assert list(data) == [available_pair]
+    assert backtesting.available_pairs == [available_pair]
+    assert list(backtesting.futures_data) == [available_pair]
+    backtesting.exchange.combine_funding_and_mark.assert_called_once()
 
 
 def trim_dictlist(dict_list, num):
