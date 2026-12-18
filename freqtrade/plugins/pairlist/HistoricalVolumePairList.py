@@ -256,9 +256,15 @@ class HistoricalVolumePairList(IPairList):
                     .reset_index()
                 )
 
-            # quoteVolume = volume * typical_price (matches Freqtrade VolumePairList)
+            # quoteVolume = volume * typical_price * contract_size
+            # Matches VolumePairList exactly — contractSize from exchange markets corrects
+            # for pairs (e.g. tokenized stocks) where volume is in contracts, not base units.
+            contract_size = 1.0
+            if self._exchange.markets:
+                market = self._exchange.markets.get(pair) or {}
+                contract_size = float(market.get("contractSize") or 1.0)
             typical_price = (df["high"] + df["low"] + df["close"]) / 3
-            df["quoteVolume"] = df["volume"] * typical_price
+            df["quoteVolume"] = df["volume"] * typical_price * contract_size
             volume_series[pair] = df.set_index("date")["quoteVolume"]
 
         self._volume_data = pd.DataFrame(volume_series)
@@ -282,6 +288,18 @@ class HistoricalVolumePairList(IPairList):
         if self._volume_data is None or self._volume_data.empty:
             self._daily_rankings = {}
             return
+
+        # Exclude blacklisted pairs before ranking so the top-N slots are filled
+        # by tradeable pairs, matching the live VolumePairList's effective behavior.
+        blacklist = set(self._pairlistmanager.blacklist)
+        if blacklist:
+            blacklisted_cols = [c for c in self._volume_data.columns if c in blacklist]
+            if blacklisted_cols:
+                self._volume_data = self._volume_data.drop(columns=blacklisted_cols)
+                logger.info(
+                    f"HistoricalVolumePairList: excluded {len(blacklisted_cols)} blacklisted "
+                    f"pairs from rankings: {blacklisted_cols}"
+                )
 
         # .shift(1) so day D uses D-lookback..D-1 (not D-lookback+1..D)
         # This prevents look-ahead bias: we must not include day D's volume
@@ -336,7 +354,17 @@ class HistoricalVolumePairList(IPairList):
         # Get current backtest time from pairlist manager
         current_time = self._pairlistmanager._current_time
         if current_time is None:
-            current_time = datetime.now(UTC)
+            # During pre-backtest data loading, _current_time is not yet set.
+            # Use the backtest start date from config so we don't include pairs
+            # that were only listed after the backtest period.
+            timerange_str = self._config.get("timerange", "")
+            start_str = timerange_str.split("-")[0] if "-" in timerange_str else ""
+            if len(start_str) == 8 and start_str.isdigit():
+                current_time = datetime(
+                    int(start_str[:4]), int(start_str[4:6]), int(start_str[6:8]), tzinfo=UTC
+                )
+            else:
+                current_time = datetime.now(UTC)
 
         day_str = str(current_time.date())
 
