@@ -4,8 +4,11 @@ Volume PairList provider
 Provides dynamic pair list based on trade volumes
 """
 
+import gzip
+import json
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 from freqtrade.constants import DOCS_LINK, ListPairsWithTimeframes
@@ -261,6 +264,9 @@ class VolumePairList(IPairList):
 
             candles = self._exchange.refresh_ohlcv_with_cache(needed_pairs, since_ms)
 
+            # Accumulate per-pair debug data keyed by symbol for the volume log.
+            _volume_log_pairs: dict[str, Any] = {}
+
             for i, p in enumerate(filtered_tickers):
                 contract_size = self._exchange.markets[p["symbol"]].get("contractSize", 1.0) or 1.0
                 pair_candles = (
@@ -293,8 +299,29 @@ class VolumePairList(IPairList):
 
                     # replace quoteVolume with range quoteVolume sum calculated above
                     filtered_tickers[i]["quoteVolume"] = quoteVolume
+
+                    # Capture the candles used in the rolling window for the debug log.
+                    # We store the last lookback_period candles so the log can reproduce
+                    # the exact rolling-sum calculation and diff it against backtest data.
+                    window = pair_candles.tail(self._lookback_period)
+                    cols = ["date", "open", "high", "low", "close", "volume", "quoteVolume"]
+                    if "typical_price" in pair_candles.columns:
+                        cols = ["date", "open", "high", "low", "close", "volume",
+                                "typical_price", "quoteVolume"]
+                    _volume_log_pairs[p["symbol"]] = {
+                        "contract_size": contract_size,
+                        "rolling_quoteVolume": float(quoteVolume),
+                        "n_candles_available": len(pair_candles),
+                        "candles": window[cols].to_dict("records"),
+                    }
                 else:
                     filtered_tickers[i]["quoteVolume"] = 0
+                    _volume_log_pairs[p["symbol"]] = {
+                        "contract_size": contract_size,
+                        "rolling_quoteVolume": 0.0,
+                        "n_candles_available": 0,
+                        "candles": [],
+                    }
         else:
             # Tickers mode - filter based on incoming pairlist.
             filtered_tickers = [v for k, v in tickers.items() if k in pairlist]
@@ -306,6 +333,17 @@ class VolumePairList(IPairList):
 
         sorted_tickers = sorted(filtered_tickers, reverse=True, key=lambda t: t[self._sort_key])
 
+        # Annotate rank and selection into the debug log, then persist it.
+        if self._use_range and _volume_log_pairs:
+            for rank, t in enumerate(sorted_tickers, 1):
+                sym = t["symbol"]
+                if sym in _volume_log_pairs:
+                    _volume_log_pairs[sym]["rank"] = rank
+                    _volume_log_pairs[sym]["rolling_quoteVolume_rank"] = float(
+                        t.get(self._sort_key, 0)
+                    )
+            self._write_volume_log(_volume_log_pairs, since_ms, to_ms)
+
         # Validate whitelist to only have active market pairs
         pairs = self._whitelist_for_active_markets([s["symbol"] for s in sorted_tickers])
         pairs = self.verify_blacklist(pairs, logmethod=logger.info)
@@ -313,3 +351,66 @@ class VolumePairList(IPairList):
         pairs = pairs[: self._number_pairs]
 
         return pairs
+
+    def _write_volume_log(self, pair_data: dict[str, Any], since_ms: int, to_ms: int) -> None:
+        """
+        Write a gzipped JSON log of the full per-pair volume ranking for this refresh.
+
+        One file per calendar day (UTC). Skipped if the file already exists so
+        multiple intra-day refreshes don't overwrite useful data.
+
+        Layout:
+          user_data/logs/pairlist_volume/<exchange>-<YYYY-MM-DD>.json.gz
+
+        The log contains, for every pair in the universe:
+          - contract_size, n_candles_available
+          - rolling_quoteVolume (the value used for ranking)
+          - rank (1 = highest volume)
+          - each candle in the rolling window: date, open, high, low, close,
+            volume, typical_price (when volume_currency=base), quoteVolume
+
+        This is enough to reconstruct the decision exactly and diff it against
+        HistoricalVolumePairList's feather-based computation.
+        """
+        try:
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            log_dir = (
+                Path(self._config.get("user_data_dir", "user_data"))
+                / "logs"
+                / "pairlist_volume"
+            )
+            log_dir.mkdir(parents=True, exist_ok=True)
+            exchange_name = getattr(self._exchange, "name", "unknown").lower()
+            log_file = log_dir / f"{exchange_name}-{today}.json.gz"
+
+            if log_file.exists():
+                return  # One log per day is enough
+
+            payload = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "exchange": exchange_name,
+                "config": {
+                    "lookback_days": self._lookback_period,
+                    "number_assets": self._number_assets,
+                    "min_value": self._min_value,
+                    "timeframe": self._lookback_timeframe,
+                    "volume_currency": self._exchange.get_option(
+                        "ohlcv_volume_currency", "base"
+                    ),
+                },
+                "window": {
+                    "since": format_ms_time(since_ms),
+                    "to": format_ms_time(to_ms),
+                },
+                "pairs": pair_data,
+            }
+
+            with gzip.open(log_file, "wt", encoding="utf-8") as fh:
+                json.dump(payload, fh, default=str)
+
+            logger.info(
+                f"VolumePairList: wrote volume debug log → {log_file} "
+                f"({len(pair_data)} pairs)"
+            )
+        except Exception as exc:
+            logger.warning(f"VolumePairList: could not write volume debug log: {exc}")
