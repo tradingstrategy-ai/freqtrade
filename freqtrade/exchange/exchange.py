@@ -1506,6 +1506,19 @@ class Exchange:
         except ccxt.BaseError as e:
             raise OperationalException(e) from e
 
+    def stoploss_replacement_can_rest(
+        self, pair: str, stop_price: float, side: str, order_types: dict
+    ) -> bool:
+        """Allow an exchange to check a replacement before cancelling protection.
+
+        :param pair: Market whose stop is being replaced.
+        :param stop_price: Rounded replacement trigger.
+        :param side: Side of the protective order.
+        :param order_types: Strategy order configuration.
+        :return: Whether to attempt the replacement.
+        """
+        return True
+
     def stoploss_adjust(self, stop_loss: float, order: CcxtOrder, side: str) -> bool:
         """
         Verify stop_loss against stoploss-order value (limit or price)

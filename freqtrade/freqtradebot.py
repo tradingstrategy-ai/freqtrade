@@ -1563,6 +1563,12 @@ class FreqtradeBot(LoggingMixin):
             update_beat = self.strategy.order_types.get("stoploss_on_exchange_interval", 60)
             upd_req = datetime.now(UTC) - timedelta(seconds=update_beat)
             if trade.stoploss_last_update_utc and upd_req >= trade.stoploss_last_update_utc:
+                if not self.exchange.stoploss_replacement_can_rest(
+                    trade.pair, stoploss_norm, trade.exit_side, self.strategy.order_types
+                ):
+                    logger.debug("Keeping the current stop for %s at trailing update.", trade.pair)
+                    return
+
                 # cancelling the current stoploss on exchange first
                 logger.info(
                     f"Cancelling current stoploss on exchange for pair {trade.pair} "
