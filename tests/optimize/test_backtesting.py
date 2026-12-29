@@ -638,7 +638,7 @@ def test_backtest__enter_trade(default_conf, fee, mocker) -> None:
 def test_backtest__enter_trade_futures(default_conf_usdt, fee, mocker) -> None:
     default_conf_usdt["use_exit_signal"] = False
     mocker.patch(f"{EXMS}.get_fee", fee)
-    mocker.patch(f"{EXMS}.get_min_pair_stake_amount", return_value=0.00001)
+    min_stake = mocker.patch(f"{EXMS}.get_min_pair_stake_amount", return_value=0.00001)
     mocker.patch(f"{EXMS}.get_max_pair_stake_amount", return_value=float("inf"))
     mocker.patch(
         "freqtrade.persistence.trade_model.price_to_precision", lambda p, *args, **kwargs: p
@@ -672,6 +672,7 @@ def test_backtest__enter_trade_futures(default_conf_usdt, fee, mocker) -> None:
     ]
 
     backtesting.strategy.leverage = MagicMock(return_value=5.0)
+    backtesting.strategy.stoploss = -0.129
     mocker.patch(f"{EXMS}.get_maintenance_ratio_and_amt", return_value=(0.01, 0.01))
 
     # leverage = 5
@@ -693,6 +694,7 @@ def test_backtest__enter_trade_futures(default_conf_usdt, fee, mocker) -> None:
     #   = 0.08176703703703704
 
     trade = backtesting._enter_trade(pair, row=row, direction="long")
+    min_stake.assert_any_call(pair, row[1], -0.129, leverage=5.0)
     assert pytest.approx(trade.liquidation_price) == 0.081767037
 
     # Binance, Short
