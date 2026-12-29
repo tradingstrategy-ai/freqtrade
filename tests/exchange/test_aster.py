@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, PropertyMock
 import ccxt
 import pytest
 
-from freqtrade.enums import MarginMode
+from freqtrade.enums import MarginMode, PriceType, TradingMode
 from freqtrade.exceptions import TemporaryError
 from tests.conftest import get_patched_exchange
 
@@ -14,6 +14,28 @@ def _make_aster(mocker, conf):
     type(api_mock).has = PropertyMock(return_value={"setMarginMode": True})
     conf["dry_run"] = False
     return get_patched_exchange(mocker, conf, api_mock, exchange="aster"), api_mock
+
+
+@pytest.mark.parametrize(
+    ("side", "stop_price", "price_type", "expected"),
+    [
+        ("buy", 0.02376, PriceType.LAST, False),
+        ("buy", 0.02377, PriceType.LAST, False),
+        ("buy", 0.02380, PriceType.LAST, True),
+        ("sell", 0.02376, PriceType.LAST, True),
+        ("sell", 0.02380, PriceType.LAST, False),
+        ("buy", 0.02376, PriceType.MARK, True),
+    ],
+)
+def test_aster_stop_replacement_preflight(mocker, default_conf, side, stop_price, price_type, expected):
+    exchange, _ = _make_aster(mocker, default_conf)
+    exchange.trading_mode = TradingMode.FUTURES
+    mocker.patch.object(exchange, "fetch_ticker", return_value={"last": 0.02377})
+    mocker.patch.object(exchange, "fetch_funding_rate", return_value={"markPrice": 0.02375})
+
+    assert exchange.stoploss_replacement_can_rest(
+        "MOODENG/USDT:USDT", stop_price, side, {"stoploss_price_type": price_type}
+    ) is expected
 
 
 def test_set_margin_mode_nochange_is_ignored(mocker, default_conf):

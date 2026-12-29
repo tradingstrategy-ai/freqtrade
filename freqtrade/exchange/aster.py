@@ -5,13 +5,14 @@
 
 import logging
 from datetime import UTC, datetime
+from math import isfinite
 
 import ccxt
 from pandas import DataFrame
 
 from freqtrade.constants import DEFAULT_DATAFRAME_COLUMNS
 from freqtrade.enums import CandleType, MarginMode, PriceType, TradingMode
-from freqtrade.exceptions import DDosProtection, OperationalException, TemporaryError
+from freqtrade.exceptions import DDosProtection, ExchangeError, OperationalException, TemporaryError
 from freqtrade.exchange import Exchange
 from freqtrade.exchange.common import retrier
 from freqtrade.exchange.exchange_types import FtHas, Tickers
@@ -75,6 +76,30 @@ class Aster(Exchange):
             "swap": {},
             "future": {},
         }
+
+    def stoploss_replacement_can_rest(
+        self, pair: str, stop_price: float, side: str, order_types: dict
+    ) -> bool:
+        """Check the Aster futures trigger before removing a working stop."""
+        if self.trading_mode != TradingMode.FUTURES or self._config["dry_run"]:
+            return True
+
+        try:
+            if order_types.get("stoploss_price_type", PriceType.LAST) == PriceType.MARK:
+                trigger_price = self.fetch_funding_rate(pair).get("markPrice")
+            else:
+                trigger_price = self.fetch_ticker(pair).get("last")
+        except (ExchangeError, OperationalException) as exc:
+            logger.warning(
+                "Keeping the current stop for %s: trigger price unavailable (%s)",
+                pair,
+                type(exc).__name__,
+            )
+            return False
+
+        if trigger_price is None or not isfinite(trigger_price) or trigger_price <= 0:
+            return False
+        return stop_price > trigger_price if side == "buy" else stop_price < trigger_price
 
     def get_proxy_coin(self) -> str:
         """
