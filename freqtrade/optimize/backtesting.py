@@ -1046,7 +1046,10 @@ class Backtesting:
 
         min_stake_amount = (
             self.exchange.get_min_pair_stake_amount(
-                pair, propose_rate, -0.05 if not pos_adjust else 0.0, leverage=leverage
+                pair,
+                propose_rate,
+                self.strategy.stoploss if not pos_adjust else 0.0,
+                leverage=leverage,
             )
             or 0
         )
